@@ -35,7 +35,7 @@ import tempfile
 import time
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
-OFFICIAL_REPO = "ZenAppDev/zenpie"
+OFFICIAL_REPO = "YangChengxxyy/MyPie"
 KEYCHAIN_DIR_PREFIX = "zenpie-apple-sign-"
 REQUIRED_SECRETS = (
     "APPLE_CERTIFICATE",

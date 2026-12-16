@@ -10,7 +10,7 @@ import re
 import subprocess
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-REPO_URL = "https://github.com/ZenAppDev/zenpie"
+REPO_URL = "https://github.com/YangChengxxyy/MyPie"
 
 SEMVER_STABLE_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 SEMVER_RC_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-rc\.([1-9]\d*)$")

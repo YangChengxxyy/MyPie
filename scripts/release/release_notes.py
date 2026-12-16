@@ -136,11 +136,11 @@ def compose(changelog: str, version: str, repo: str, tag: str, prev_tag: str, sh
 
 
 def self_test() -> None:
-    repo = "ZenAppDev/zenpie"
+    repo = "YangChengxxyy/MyPie"
     changelog = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n### Added\n\n- Gateway\n"
     commits = [
         {"sha": "a" * 40, "commit": {"message": "feat: ✨ gateway (#13)\n\nCloses #4, fixes other/repo#9"}},
-        {"sha": "b" * 40, "commit": {"message": "fix: 🐛 x\n\nResolves ZenAppDev/zenpie#5\nfixes #4"}},
+        {"sha": "b" * 40, "commit": {"message": "fix: 🐛 x\n\nResolves YangChengxxyy/MyPie#5\nfixes #4"}},
         {"sha": "c" * 40, "commit": {"message": "chore(release): bump to 0.1.0"}},
     ]
 
@@ -165,7 +165,7 @@ def self_test() -> None:
     notes = compose(changelog, "0.1.0", repo, "v0.1.0", "v0.0.9", "deadbeef", ok_api)
     assert notes.startswith("### Added\n\n- Gateway"), notes
     assert "* gateway by @a in #13" in notes and notes.count("**Full Changelog**") == 1, notes
-    assert "[#4](https://github.com/ZenAppDev/zenpie/issues/4)" in notes, notes
+    assert "[#4](https://github.com/YangChengxxyy/MyPie/issues/4)" in notes, notes
     assert "issues/5" in notes and "issues/7" in notes, notes
     assert "other/repo" not in notes and "x/y" not in notes, "跨仓引用必须过滤"
     assert notes.count("issues/4)") == 1, "按 URL 去重"
@@ -189,8 +189,8 @@ def self_test() -> None:
     print("  · 预发布版无 CHANGELOG 条目时跳过摘要直接用 What's Changed")
     rc_notes = compose("# Changelog\n\n## [Unreleased]\n", "0.1.0-rc.1", repo, "v0.1.0-rc.1", "v0.0.9", "deadbeef", ok_api)
     assert rc_notes.startswith("## What's Changed\n* gateway by @a in #13"), rc_notes
-    assert "[#4](https://github.com/ZenAppDev/zenpie/issues/4)" in rc_notes, rc_notes
-    assert "**Full Changelog**: https://github.com/ZenAppDev/zenpie/compare/v0.0.9...v0.1.0-rc.1" in rc_notes, rc_notes
+    assert "[#4](https://github.com/YangChengxxyy/MyPie/issues/4)" in rc_notes, rc_notes
+    assert "**Full Changelog**: https://github.com/YangChengxxyy/MyPie/compare/v0.0.9...v0.1.0-rc.1" in rc_notes, rc_notes
 
     print("  · 预发布版有 CHANGELOG 条目时照旧置顶展示")
     rc_with_summary = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0-rc.1] - 2026-01-01\n\n- RC note\n"
@@ -207,7 +207,7 @@ def main() -> int:
     ap.add_argument("--tag")
     ap.add_argument("--prev-tag", default="")
     ap.add_argument("--sha")
-    ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "ZenAppDev/zenpie"))
+    ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "YangChengxxyy/MyPie"))
     ap.add_argument("--out", default="release-notes.md")
     a = ap.parse_args()
     if a.self_test:

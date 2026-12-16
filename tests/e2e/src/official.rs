@@ -1,6 +1,6 @@
-//! 官方插件夹具：从插件仓 `ZenAppDev/zenpie-plugins` 现场编译（docs/architecture/05-e2e-testing.md）。
+//! 官方插件夹具：从插件仓 `YangChengxxyy/MyPiePlugins` 现场编译（docs/architecture/05-e2e-testing.md）。
 //!
-//! 插件仓路径取 `ZENPIE_PLUGINS_REPO`，缺省为主仓旁边的 `../zenpie-plugins`（CI 会检出到这里）。
+//! 插件仓路径取 `ZENPIE_PLUGINS_REPO`，缺省为主仓旁边的 `../MyPiePlugins`（CI 会检出到这里）。
 //! 编译时把 SDK 依赖 patch 到当前主仓源码，保证测的是「当前 SDK + 当前插件」的组合。
 
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ fn workspace_root() -> PathBuf {
 pub fn plugins_repo() -> PathBuf {
     std::env::var_os("ZENPIE_PLUGINS_REPO")
         .map(PathBuf::from)
-        .unwrap_or_else(|| workspace_root().join("../zenpie-plugins"))
+        .unwrap_or_else(|| workspace_root().join("../MyPiePlugins"))
 }
 
 fn patches() -> Vec<String> {
@@ -34,7 +34,7 @@ fn patches() -> Vec<String> {
     .iter()
     .map(|c| {
         format!(
-            "patch.\"https://github.com/ZenAppDev/zenpie\".{c}.path=\"{}\"",
+            "patch.\"https://github.com/YangChengxxyy/MyPie\".{c}.path=\"{}\"",
             root.join("crates")
                 .join(c)
                 .display()
@@ -52,7 +52,7 @@ pub fn build_official() -> &'static Path {
         let repo = plugins_repo();
         assert!(
             repo.join("Cargo.toml").is_file(),
-            "找不到插件仓 {}：设置 ZENPIE_PLUGINS_REPO 或把 ZenAppDev/zenpie-plugins 检出到主仓旁边",
+            "找不到插件仓 {}：设置 ZENPIE_PLUGINS_REPO 或把 YangChengxxyy/MyPiePlugins 检出到主仓旁边",
             repo.display()
         );
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

@@ -24,7 +24,7 @@ edition = "2024"
 rust-version = "1.97"
 license = "MIT"
 homepage = "https://zenappdev.com/"
-repository = "https://github.com/ZenAppDev/zenpie"
+repository = "https://github.com/YangChengxxyy/MyPie"
 # 默认不发布；docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节列为「独立发版」的契约 crate 在各自的 Cargo.toml 里单独开
 publish = false
 

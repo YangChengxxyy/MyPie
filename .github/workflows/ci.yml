@@ -41,7 +41,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   # docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：无头 zenpie 官方多架构 Docker 镜像（GHCR 仓库名必须小写）
-  IMAGE: ghcr.io/zenappdev/zenpie
+  IMAGE: ghcr.io/yangchengxxyy/mypie
 
 jobs:
   fmt:
@@ -163,7 +163,7 @@ jobs:
         # E2E-GATEWAY-002~005 现场编译官方插件
         uses: actions/checkout@v4
         with:
-          repository: ZenAppDev/zenpie-plugins
+          repository: YangChengxxyy/MyPiePlugins
           ref: ${{ vars.ZENPIE_PLUGINS_REF || 'main' }}
           path: .zenpie-plugins
       - name: E2E scenarios (zenpie-e2e)

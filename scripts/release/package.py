@@ -8,7 +8,7 @@
 归档内是一个 `zenpie-v<version>-<target>/` 目录：
 
 - 全平台统一单一产物家族 `zenpie`，仅包含 `zenpie[.exe]`、`README.md` 与 `LICENSE`；
-- macOS / Windows 发行版包含桌面 GUI 与 CLI/网关，Linux 统一通过多架构 Docker 镜像（`ghcr.io/zenappdev/zenpie`）发布。
+- macOS / Windows 发行版包含桌面 GUI 与 CLI/网关，Linux 统一通过多架构 Docker 镜像（`ghcr.io/yangchengxxyy/mypie`）发布。
 
 只用标准库（`tarfile` / `zipfile` / `hashlib`），Windows Runner 不依赖 7z / tar。
 桌面图标资产统一读取 `assets/brand/`（由 `assets/brand/build.py` 生成，默认 `graphite-light`）。

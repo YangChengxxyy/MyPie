@@ -214,7 +214,7 @@ def self_test() -> None:
         unreleased = changelog_section(cl + "\n", "Unreleased")
         assert unreleased.strip() == "- Landed during build", cl
         assert "## [0.1.0] - 2026-02-02\n\n- Add a feature" in cl, cl
-        assert "[0.1.0]: " in cl and "[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...HEAD" in cl, cl
+        assert "[0.1.0]: " in cl and "[Unreleased]: https://github.com/YangChengxxyy/MyPie/compare/v0.1.0...HEAD" in cl, cl
         assert 'version = "0.1.0"' in git(["show", "main:Cargo.toml"], cwd=bare)
         assert git(["show", "main:new.txt"], cwd=bare) == "new", "构建期间的新提交必须保留"
 

@@ -360,7 +360,7 @@ def self_test() -> None:
         assert 'contract = { version = "0.1.0", path = "contract" }' in toml, toml
         changelog = git(["show", f"{r['sha']}:CHANGELOG.md"], cwd=work)
         assert "## [Unreleased]\n\n## [0.1.0] - 2026-01-02" in changelog, changelog
-        assert "[0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0" in changelog, changelog
+        assert "[0.1.0]: https://github.com/YangChengxxyy/MyPie/releases/tag/v0.1.0" in changelog, changelog
         assert r["notes"].strip() == "- Add a feature", r
 
         # 3. 版本已被 Tag 占用：PATCH 递增；GitHub Release 残留占名同样跳过
@@ -374,7 +374,7 @@ def self_test() -> None:
         head = git(["rev-parse", "HEAD"], cwd=work)
         r = plan(work, head, ZERO, "7", extra_tags=["v0.1.1"])
         assert r["version"] == "0.1.2" and r["prev_tag"] == "v0.1.1", r
-        assert "[0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2" in git(
+        assert "[0.1.2]: https://github.com/YangChengxxyy/MyPie/compare/v0.1.1...v0.1.2" in git(
             ["show", f"{r['sha']}:CHANGELOG.md"], cwd=work
         )
 
