@@ -1,0 +1,24 @@
+{
+  "locale": "zh",
+  "docNaming": "ascii",
+  "stopHook": "off",
+  "autoMigrateMaxFiles": 5,
+  "autoMigrateMaxLines": 300,
+  "agentsInlineMax": 30,
+  "docGovernance": true,
+  "docDirs": [
+    "adr",
+    "guides",
+    "architecture"
+  ],
+  "keepOriginalNames": [
+    "README.md",
+    "INDEX.md",
+    "prd.md",
+    "GLOSSARY.md",
+    "GLOSSARY-MAP.md",
+    "CONTEXT.md",
+    "*.openapi.*",
+    "apifox-*"
+  ]
+}

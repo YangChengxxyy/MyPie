@@ -1,0 +1,58 @@
+name: Project Harness
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    name: PR Title (Conventional Commits)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR title prefix
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          node -e '
+            const title = process.env.PR_TITLE || "";
+            const re = /^(feat|fix|docs|refactor|test|perf|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: \S+/;
+            if (!re.test(title)) {
+              console.error(`Invalid PR title: "${title}"`);
+              console.error("Expected: <type>(optional-scope): <description>");
+              console.error("Allowed types: feat, fix, docs, refactor, test, perf, build, ci, chore, revert");
+              process.exit(1);
+            }
+            console.log(`PR title OK: ${title}`);
+          '
+
+  docstrata:
+    name: Context Check (docstrata + context-lint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # context-lint 要读取基线提交，用来区分本次新增的违规和存量违规。
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install project-level docstrata
+        run: npm install --no-audit --no-fund
+
+      - name: Test context-lint
+        run: npm run context:test
+
+      - name: Run context check
+        env:
+          # PR 以目标分支为基线，push 以推送前的提交为基线。取不到基线时脚本按严格模式检查。
+          CONTEXT_LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: npm run context:check

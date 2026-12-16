@@ -1,0 +1,580 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/architecture/assets/**'
+      - 'assets/brand/web/**'
+      - 'assets/brand/svg/logo/**'
+      - 'assets/brand/svg/symbol/**'
+      - 'assets/brand/svg/avatar/**'
+      - 'assets/brand/png/logo/**'
+      - 'assets/brand/png/avatar/**'
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: "Run full 3-OS E2E scenarios and Desktop Smoke (disabled by default during pre-1.0 dev)"
+        type: boolean
+        default: false
+      release_mode:
+        description: "Manual release trigger: none (CI checks only), rc (-rc.N prerelease on any branch), or stable (formal release on main only)"
+        type: choice
+        default: none
+        options:
+          - none
+          - rc
+          - stable
+
+permissions:
+  contents: read
+
+# 同一分支 / PR 的新推送取消旧常规检查，但绝不取消正在进行的发版或 PR RC 构建
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && 'rc' || 'ci' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：无头 zenpie 官方多架构 Docker 镜像（GHCR 仓库名必须小写）
+  IMAGE: ghcr.io/zenappdev/zenpie
+
+jobs:
+  fmt:
+    # 所有常规质量检查均在 PR 合并前（不含贴标签事件）或手动 workflow_dispatch（release_mode=none）门禁完成，
+    # main 推送、PR 贴 `release:rc` 标签或手动选择 release_mode 时直接进入发版构建与发布。
+    if: &pr-checks ${{ (github.event_name == 'pull_request' && github.event.action != 'labeled') || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none') }}
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  deps:
+    if: *pr-checks
+    name: Dependency Guard (zero C)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@v2
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans licenses sources
+      - run: cargo test -p zenpie-deps-guard
+
+  gateway-zero-c:
+    if: *pr-checks
+    # ADR-0021（原 ADR-0012）：核心、宿主与网关库（zenpie-gateway / zenpie-host / zenpie-core，含 wasmi 与纯 Rust TLS）必须在无 C 编译器下构建成功；
+    # 仅 zenpie 可执行入口经白名单审计启用 mimalloc（libmimalloc-sys），其余 C 依赖由 deps 守门严禁。
+    name: Core, Host & Gateway Build (no C compiler)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Build core, host & gateway crates with CC disabled
+        env:
+          CC: /bin/false
+          CXX: /bin/false
+        run: cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core
+
+  publishable:
+    if: *pr-checks
+    # docs/architecture/01-architecture.md 的「两个仓库怎么分工」一节：四个「独立发版」的 1.x 契约 crate 必须能干净打包。
+    # 一旦它们顺手 path 依赖了宿主实现，cargo package 会在 crates.io 索引里找不到包而失败。
+    name: Contract Crates Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@v2
+      # zenpie-plugin 依赖 zenpie-abi / zenpie-decl：同一条命令一起打包，cargo 会用本地覆盖解析尚未发布的依赖
+      - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
+
+  test:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none'
+    # 0.x 开发阶段 PR 门禁仅保留 1 分钟级轻校验；
+    # clippy + 全量单测/契约测试通过手动 workflow_dispatch 按需触发，E2E 与桌面冒烟需勾选 run_e2e=true。
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux fonts for CPUI tests
+        # cpui 在 Linux 上通过纯 Rust x11rb 与运行时 dlopen（fontconfig / xkbcommon）工作，无需图形 -dev 头文件或 Vulkan；
+        # 仅安装基础字体包供桌面端文本排版与离线渲染单测使用（ADR-0021）。
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
+      - name: Lint workspace
+        run: cargo clippy --workspace --all-targets
+      - name: Unit and contract tests
+        run: cargo test --workspace --exclude zenpie-e2e
+
+  check-release:
+    if: *pr-checks
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/e2e/release_pipeline.py
+
+  e2e:
+    if: &manual-e2e ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.run_e2e }}
+    name: E2E (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          # e2e 夹具插件现场编译成 Core Wasm（tests/e2e/fixtures/guest）
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux fonts for CPUI tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
+      - name: Checkout official plugins (e2e fixtures)
+        # E2E-GATEWAY-002~005 现场编译官方插件
+        uses: actions/checkout@v4
+        with:
+          repository: ZenAppDev/zenpie-plugins
+          ref: ${{ vars.ZENPIE_PLUGINS_REF || 'main' }}
+          path: .zenpie-plugins
+      - name: E2E scenarios (zenpie-e2e)
+        env:
+          ZENPIE_E2E_ARTIFACT_DIR: ${{ runner.temp }}/zenpie-e2e-artifacts
+          ZENPIE_PLUGINS_REPO: ${{ github.workspace }}/.zenpie-plugins
+        run: cargo test -p zenpie-e2e
+      - name: Wasm proxy perf smoke (E2E-PERF-001, quick)
+        # 共享 Runner 抖动大，只做冒烟与归档；验收数据以参考硬件上的完整采样为准（docs/architecture/05-e2e-testing.md 的「性能基准」一节）
+        if: runner.os == 'Linux'
+        env:
+          ZENPIE_BENCH_OUT: ${{ runner.temp }}/wasm-proxy-perf.json
+        run: cargo bench -p zenpie-e2e --bench wasm_proxy_perf -- --quick
+      - name: Upload perf summary
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-proxy-perf-${{ matrix.os }}
+          path: ${{ runner.temp }}/wasm-proxy-perf.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload E2E diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/zenpie-e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
+  desktop-smoke:
+    if: *manual-e2e
+    # E2E-DESKTOP-001 图形轨道（0.x 开发阶段按需手动触发；仅 macOS / Windows 发布桌面 GUI，Linux 为纯无头发行版）。
+    name: Desktop Smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Build zenpie
+        run: cargo build -p zenpie --bin zenpie
+      - name: Smoke (macOS)
+        if: runner.os == 'macOS'
+        run: .github/scripts/desktop-smoke.sh target/debug/zenpie shots macos
+      - name: Smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/desktop-smoke.ps1 -Bin target\debug\zenpie.exe -Out shots
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-screenshots-${{ matrix.os }}
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release-plan:
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode != 'none')
+      || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prev_tag: ${{ steps.plan.outputs.prev_tag }}
+      cleanup_ref: ${{ steps.plan.outputs.cleanup_ref }}
+      pr_number: ${{ steps.plan.outputs.pr_number }}
+    steps:
+      - name: Verify release branch & actor permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.release_mode }}
+          REF_NAME: ${{ github.ref }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_MODE" = "stable" ] && [ "$REF_NAME" != "refs/heads/main" ]; then
+              echo "::error::Formal stable release must be triggered from refs/heads/main (got $REF_NAME)"
+              exit 1
+            fi
+            if [[ "$REF_NAME" != refs/heads/* ]]; then
+              echo "::error::Manual release must target a branch under refs/heads/* (got $REF_NAME)"
+              exit 1
+            fi
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+            case "$perm" in
+              admin|maintain|write) ;;
+              *)
+                echo "::error::Actor $ACTOR ($perm) does not have write permission to trigger PR RC release"
+                exit 1
+                ;;
+            esac
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - id: plan
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          TARGET_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || (github.event_name == 'pull_request' && 'rc' || 'auto') }}
+        run: |
+          python3 scripts/release/release_plan.py --mode "$RELEASE_MODE" --before "$BEFORE" --head "$TARGET_SHA"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+
+  release-build:
+    needs: release-plan
+    if: needs.release-plan.outputs.release == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, target: aarch64-apple-darwin}
+          - {os: windows-latest, target: x86_64-pc-windows-msvc}
+          - {os: windows-11-arm, target: aarch64-pc-windows-msvc}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+      # RC 预发布与正式版统一采用 dist（opt-level=3 + fat LTO + codegen-units=1），保证最佳性能且与本地 release 体积一致
+      PROFILE: dist
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-plan.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.target }}-dist
+          cache-on-failure: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+      - name: Setup macOS code signing
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: python3 scripts/release/macos_sign.py setup
+      - name: Ensure unzip is available on Windows
+        if: runner.os == 'Windows'
+        run: |
+          if ! type -P unzip >/dev/null; then
+            shim_dir="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+            mkdir -p "$shim_dir"
+            cat <<'EOF' > "$shim_dir/unzip"
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec python - "$@" <<'PY'
+          import sys, zipfile
+          args = sys.argv[1:]
+          dest = "."
+          archive = None
+          i = 0
+          while i < len(args):
+              a = args[i]
+              if a == "-d" and i + 1 < len(args):
+                  dest = args[i + 1]
+                  i += 2
+              elif a.startswith("-"):
+                  i += 1
+              elif archive is None:
+                  archive = a
+                  i += 1
+              else:
+                  i += 1
+          if not archive:
+              sys.exit("unzip shim: missing archive")
+          with zipfile.ZipFile(archive) as zf:
+              zf.extractall(dest)
+          PY
+          EOF
+            chmod +x "$shim_dir/unzip"
+            cygpath -w "$shim_dir" >> "$GITHUB_PATH"
+          fi
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-auditable
+      - name: Build zenpie (macOS and Windows)
+        run: python scripts/release/cargo_release_build.py --profile "$PROFILE" --target "$TARGET" -p zenpie --bin zenpie
+      - name: Sign and notarize macOS binary
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/$PROFILE/zenpie" --notarize
+      - run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+      - name: Package, sign, and notarize macOS DMG
+        if: runner.os == 'macOS'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          python3 -m pip install -r scripts/release/requirements-dmg.txt
+          bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/$PROFILE" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+      - name: Cleanup macOS signing keychain
+        if: always() && runner.os == 'macOS'
+        run: python3 scripts/release/macos_sign.py cleanup
+
+  release-image:
+    needs: release-plan
+    if: needs.release-plan.outputs.release == 'true'
+    # docs/architecture/04-cicd-ota.md 的「各平台发什么」一节：两种架构各在原生 Runner 上构建（不走 QEMU 模拟编译），
+    # 只按摘要推送、不挂任何标签；Release 创建成功后才由 release-image-tags 挂上 vX.Y.Z
+    name: Release Image (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: amd64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-plan.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            CARGO_PROFILE=dist
+          # 关闭默认 provenance attestation，避免多架构索引在 GHCR 中多出 unknown/unknown 条目
+          provenance: false
+          labels: |
+            org.opencontainers.image.title=zenpie
+            org.opencontainers.image.description=ZenPie headless gateway
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.release-plan.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
+            org.opencontainers.image.licenses=MIT
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-dist
+          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}-dist
+      - env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/digests"
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digests/$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release-publish:
+    needs: [release-plan, release-build, release-image]
+    if: needs.release-plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-plan.outputs.tag }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+      PRERELEASE: ${{ needs.release-plan.outputs.prerelease }}
+      SHA: ${{ needs.release-plan.outputs.sha }}
+      PREVIOUS: ${{ needs.release-plan.outputs.prev_tag }}
+      PR_NUMBER: ${{ needs.release-plan.outputs.pr_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-plan.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$TAG" = "v$VERSION"
+          python3 -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+          python3 scripts/release/verify_assets.py dist "$VERSION"
+          python3 scripts/release/release_notes.py --version "$VERSION" --tag "$TAG" --prev-tag "$PREVIOUS" --sha "$SHA"
+          python3 scripts/release/publish_tag.py --tag "$TAG" --sha "$SHA" --title "ZenPie $TAG"
+          gh_args=(release create "$TAG" dist/* --verify-tag --title "ZenPie $TAG" --notes-file release-notes.md)
+          if [ "$PRERELEASE" = "true" ]; then
+            gh_args+=(--prerelease)
+          fi
+          gh "${gh_args[@]}"
+          if [ "$PRERELEASE" != "true" ]; then
+            python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
+          elif [ -n "$PR_NUMBER" ]; then
+            gh pr comment "$PR_NUMBER" --body "已为当前分支发布预发布版本 **$TAG**：https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" || true
+          fi
+
+  release-image-tags:
+    # 独立成作业：挂标签失败时可单独「Re-run failed jobs」，不会重跑已成功的 gh release create
+    needs: [release-plan, release-publish]
+    name: Release Image Tags
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.release-plan.outputs.tag }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+      SHA: ${{ needs.release-plan.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tag multi-arch image
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          sources=()
+          for arch in amd64 arm64; do
+            digest=$(cat "$RUNNER_TEMP/digests/$arch")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            sources+=("$IMAGE@$digest")
+          done
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.description=ZenPie headless gateway" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.revision=$SHA" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            -t "$IMAGE:$TAG" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+
+  release-image-latest:
+    # 本次 Release 恰好是 GitHub 上的 Latest 时才把 :latest 指过来；预发布不动 :latest
+    needs: [release-plan, release-image-tags]
+    if: needs.release-plan.outputs.prerelease != 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-latest.yml
+
+  release-cleanup:
+    if: always() && (needs.release-plan.outputs.cleanup_ref != '' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository))
+    needs: [release-plan, release-build, release-image, release-publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.release-plan.outputs.cleanup_ref != ''
+      - name: Delete temporary release branch
+        if: needs.release-plan.outputs.cleanup_ref != ''
+        env:
+          TEMP_REF: ${{ needs.release-plan.outputs.cleanup_ref }}
+        run: |
+          [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?-[0-9]+$ ]]
+          git push origin --delete "$TEMP_REF"
+      - name: Remove one-shot release:rc PR label
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "release:rc" || true
